@@ -32,3 +32,9 @@ The dependency-free local core now includes a development-only session registry 
 This is an internal adapter, **not** KINETIK ID registration or production identity verification. Keep token issuance internal and only call after verified identity. No HTTP route, admin bypass, production identity provider, network transport, persistent account system or key recovery exists yet. Do not accept real customer data.
 
 Next: select a standards-based identity provider, implement verified sign-in and session delivery with a test-only environment, and design persistent account/role/device records. Add an independently secured admin boundary restricted to operational metadata.
+
+## Third milestone — KINETIK ID development implementation
+
+See [KINETIK_ID.md](KINETIK_ID.md) for the full architecture, threat model, API and operational gates. This milestone adds a dependency-free, development-only identity service under `kvault/src/kinetik-id/` and a loopback HTTP API. It implements verified registration, OAuth 2.0 Authorization Code + PKCE / OpenID Connect RS256 ID-token verification with a local development issuer, scrypt password verification, TOTP MFA (RFC 6238), single-use recovery codes, device-bound sessions, account recovery, hash-chained audit logging, and a separately authenticated administrator control plane with mandatory MFA and deny-by-default RBAC.
+
+Every storage operation derives tenant ownership from the verified user session; owner/accountId request parameters are rejected, admin sessions cannot authenticate storage, and all 43 automated tests (24 original + 19 new) pass including unauthorized and cross-account regression tests over HTTP. Production composition is explicitly refused: external OIDC provider, secure verification delivery, persistent/distributed sessions, client key escrow, rate-limit hardening and independent security review remain required. KINETIK Browser and the legacy `server/` package are untouched.

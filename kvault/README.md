@@ -1,6 +1,6 @@
-# K·VAULT storage foundation (0.1.0 prototype)
+# K·VAULT storage foundation + KINETIK ID (development)
 
-This dependency-free Node.js package is the first milestone toward K·VAULT Drive and optional KINETIK browser backup. It does not import the legacy app, use a blockchain, contact a remote service or modify KINETIK Browser.
+This dependency-free Node.js package implements the K·VAULT cryptographic storage foundation and the development implementation of KINETIK ID. It does not import the legacy app, use a blockchain, contact a remote service or modify KINETIK Browser.
 
 ## Run tests
 
@@ -25,7 +25,7 @@ The storage adapter checks envelope format, not its cryptographic authenticity (
 
 Prototype object limit: 8 MiB plaintext. Each operation buffers an object; streaming and resumable transfers require a later chunked, authenticated format. The key is caller-owned; this package neither persists it nor solves device enrollment or recovery. Do not use with real customer data or production backups.
 
-There is no HTTP server, browser integration, hosted service, administrator console, remote synchronization, IPFS pinning or blockchain deployment in this milestone.
+The foundation package has no browser integration, hosted service, remote synchronization, IPFS pinning or blockchain deployment. A loopback-only development HTTP server and metadata-only administrator control plane were added under `src/kinetik-id/` (see below); no production service is deployed.
 
 ## KINETIK ID integration boundary (prototype)
 
@@ -33,4 +33,12 @@ There is no HTTP server, browser integration, hosted service, administrator cons
 
 `AuthorizedObjectStore` derives the account namespace by authenticating the token. Its put/get/remove operations do not accept an account ID from the requester. Invalid or expired credentials fail before touching storage. There is no privileged administrator decryption path. The low-level local adapter is internal and must not be exposed to user-controlled identifiers without authorization.
 
-This is not a working registration, login, password, passkey, OAuth or MFA service. Never expose the trusted issuance method as an HTTP endpoint. In-flight operations authorized before revocation may finish; production must define cancellation and revocation semantics. Real deployment needs an established identity provider, secure browser session delivery, persistent/distributed session handling, rate limits, audit logs, recovery, and explicit cross-tenant tests at the network boundary.
+This is not a production registration, login, passkey, OAuth or MFA service. Never expose the trusted issuance method as an HTTP endpoint. In-flight operations authorized before revocation may finish; production must define cancellation and revocation semantics.
+
+## KINETIK ID (development only)
+
+`kvault/src/kinetik-id/` adds a working, dependency-free identity layer and a loopback HTTP API with real verification challenges, scrypt passwords, TOTP MFA, single-use recovery codes, device-bound sessions, OIDC Authorization Code + PKCE S256 with RS256 ID token verification via a local development issuer, hash-chained audit logging, and a separately authenticated admin control plane with mandatory MFA and deny-by-default metadata-only RBAC.
+
+`StorageGateway` derives tenant ownership strictly from a verified user session; `owner`/`accountId`/`userId` request parameters are rejected, and admin sessions cannot access storage. `createKinetikId` refuses any environment other than `development`.
+
+See [docs/KINETIK_ID.md](../docs/KINETIK_ID.md) for the architecture, routes, threat model and remaining production gates. The 43-test suite (`npm test`) includes unauthorized and cross-account HTTP regression tests. Do not use with real customer data or deploy as a production service.

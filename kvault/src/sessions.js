@@ -5,6 +5,7 @@ const TOKEN = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_MS = 15 * 60 * 1000;
 const MAX_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 10_000;
+const METADATA_KEYS = new Set(['realm', 'deviceId', 'mfa', 'authTime', 'csrfToken', 'role']);
 export class SessionError extends Error {
   constructor() {
     super('Invalid or expired session');
@@ -14,6 +15,23 @@ export class SessionError extends Error {
 }
 function digest(token) {
   return createHash('sha256').update(token, 'ascii').digest('hex');
+}
+function validateMetadata(metadata) {
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    throw new TypeError('Session metadata must be an object');
+  }
+  const checked = {};
+  for (const [key, value] of Object.entries(metadata)) {
+    if (!METADATA_KEYS.has(key)) throw new TypeError('Unsupported session metadata field: ' + key);
+    if (value === undefined) continue;
+    if (value === null || typeof value === 'boolean' || (typeof value === 'string' && value.length <= 128) ||
+        (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)) {
+      checked[key] = value;
+    } else {
+      throw new TypeError('Invalid session metadata value: ' + key);
+    }
+  }
+  return Object.freeze(checked);
 }
 
 // Development-only in-memory session registry. issue() is a TRUSTED, internal
@@ -38,16 +56,33 @@ export class SessionRegistry {
     if (!Number.isSafeInteger(time) || time < 0 || time > Number.MAX_SAFE_INTEGER - MAX_TTL_MS) throw new Error('Invalid clock');
     return time;
   }
-  issueForVerifiedAccount(accountId) {
+  issueForVerifiedAccount(accountId, metadata = {}) {
     validateId(accountId);
+    const checked = validateMetadata(metadata);
     const now = this.#time();
     for (const [hash, session] of this.#sessions) {
       if (session.expiresAt <= now) this.#sessions.delete(hash);
     }
     if (this.#sessions.size >= this.#limit) throw new Error('Session capacity reached');
     const token = randomBytes(32).toString('hex');
-    this.#sessions.set(digest(token), { accountId, expiresAt: now + this.#ttl });
+    this.#sessions.set(digest(token), { accountId, expiresAt: now + this.#ttl, metadata: checked });
     return token;
+  }
+  describe(token) {
+    if (typeof token !== 'string' || !TOKEN.test(token)) throw new SessionError();
+    const hash = digest(token);
+    const session = this.#sessions.get(hash);
+    if (!session) throw new SessionError();
+    if (session.expiresAt <= this.#time()) {
+      this.#sessions.delete(hash);
+      throw new SessionError();
+    }
+    return Object.freeze({
+      accountId: session.accountId,
+      expiresAt: session.expiresAt,
+      sessionHash: hash,
+      ...session.metadata,
+    });
   }
   authenticate(token) {
     if (typeof token !== 'string' || !TOKEN.test(token)) throw new SessionError();
@@ -69,6 +104,17 @@ export class SessionRegistry {
     let count = 0;
     for (const [hash, session] of this.#sessions) {
       if (session.accountId === accountId) {
+        this.#sessions.delete(hash);
+        count++;
+      }
+    }
+    return count;
+  }
+  revokeWhere(predicate) {
+    if (typeof predicate !== 'function') throw new TypeError('Predicate must be callable');
+    let count = 0;
+    for (const [hash, session] of this.#sessions) {
+      if (predicate(Object.freeze({ ...session, metadata: { ...session.metadata } }))) {
         this.#sessions.delete(hash);
         count++;
       }
