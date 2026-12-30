@@ -57,3 +57,10 @@ typechain-types/
 .DS_Store
 *.tmp
 *.temp
+
+# Keep user uploads and local vault data out of source control
+server/uploads/*
+!server/uploads/.gitkeep
+server/logs/
+.kvault-data/
+*.kv

@@ -1,0 +1,26 @@
+# K·VAULT foundation — Phase 1
+
+## Architectural decisions
+
+- KINETIK Browser remains independent and works offline without KINETIK ID or K·VAULT; no browser files or installation artifacts are changed in this milestone.
+- Reuse the existing storage repository, but isolate the new storage core from the legacy prototype. Do not inherit its wallet-key collection, unauthenticated file routes, or mock-success fallbacks.
+- Encrypt payloads on the client before any future transfer. The object service only stores opaque ciphertext; the admin console may manage accounts, quotas, service health and audited operations but does not receive unrestricted decryption keys.
+- No automatic upload of browser data, private history, cookies, passwords, session tokens or secrets. Future backup requires explicit opt-in, category allowlists, export/delete, and recovery design.
+- No cryptocurrency, paid service, storage provider or real user data is needed for the core MVP.
+
+## First milestone — implemented
+
+Local, dependency-free authenticated encryption and opaque object storage with account namespaces, versioned binary envelopes, bounded object sizes, immutable publication without clobbering, explicit read/delete errors and local regression tests. The test suite is not a full security audit or an integration test.
+
+## Remaining release gates
+
+1. Secure remote API: identity, session-derived tenant authorization, rate limits, quotas, audit trails and test coverage for cross-account access. Add persistent manifests and transactional metadata.
+2. Durable client key lifecycle: secure device storage, enrollment/recovery, rotation, revocation and threat-model review. Never send wallet private keys or raw encryption keys to a server.
+3. Streaming/chunked encrypted objects and resumable transfers, object-storage adapter, integrity verification and disaster recovery. Enforce quotas independently of the client.
+4. Drive UI and owner-only console with strong MFA and restricted metadata access. Separate demo from production; zero fake successful storage responses.
+5. KINETIK integration only after security and reliability gates, with explicit opt-in and measured disabled-mode startup/RAM/CPU/network baselines. No storage worker or network activity when disabled.
+6. Independently audited test deployment, documentation, privacy policy and operational review before beta use.
+
+## Legacy remediation (not completed)
+
+The legacy public repository includes tracked logs and an uploaded PDF. Ignore rules prevent future accidental additions but do not remove tracked files or their history. Owner must review whether these contain sensitive data and authorize a coordinated cleanup if needed. Do not open, copy, deploy or further expose these files. Existing backend startup, contract ABI mismatches, demo fallbacks, unsafe private-key collection and authentication weaknesses are not resolved by this isolated package. The legacy server must not be deployed to production.
