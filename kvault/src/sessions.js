@@ -1,0 +1,78 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { validateId } from './identity.js';
+
+const TOKEN = /^[a-f0-9]{64}$/;
+const DEFAULT_TTL_MS = 15 * 60 * 1000;
+const MAX_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SESSIONS = 10_000;
+export class SessionError extends Error {
+  constructor() {
+    super('Invalid or expired session');
+    this.name = 'SessionError';
+    this.code = 'UNAUTHENTICATED';
+  }
+}
+function digest(token) {
+  return createHash('sha256').update(token, 'ascii').digest('hex');
+}
+
+// Development-only in-memory session registry. issue() is a TRUSTED, internal
+// adapter operation after identity verification; do not expose it as login.
+// Production needs a verified identity provider, distributed persistence,
+// secure token delivery, rate limits and device/account revocation.
+export class SessionRegistry {
+  #sessions = new Map();
+  #now;
+  #ttl;
+  #limit;
+  constructor({ now = Date.now, ttlMs = DEFAULT_TTL_MS, maxSessions = MAX_SESSIONS } = {}) {
+    if (typeof now !== 'function') throw new TypeError('Clock must be callable');
+    if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > MAX_TTL_MS) throw new RangeError('Invalid session TTL');
+    if (!Number.isSafeInteger(maxSessions) || maxSessions < 1 || maxSessions > MAX_SESSIONS) throw new RangeError('Invalid session limit');
+    this.#now = now;
+    this.#ttl = ttlMs;
+    this.#limit = maxSessions;
+  }
+  #time() {
+    const time = this.#now();
+    if (!Number.isSafeInteger(time) || time < 0 || time > Number.MAX_SAFE_INTEGER - MAX_TTL_MS) throw new Error('Invalid clock');
+    return time;
+  }
+  issueForVerifiedAccount(accountId) {
+    validateId(accountId);
+    const now = this.#time();
+    for (const [hash, session] of this.#sessions) {
+      if (session.expiresAt <= now) this.#sessions.delete(hash);
+    }
+    if (this.#sessions.size >= this.#limit) throw new Error('Session capacity reached');
+    const token = randomBytes(32).toString('hex');
+    this.#sessions.set(digest(token), { accountId, expiresAt: now + this.#ttl });
+    return token;
+  }
+  authenticate(token) {
+    if (typeof token !== 'string' || !TOKEN.test(token)) throw new SessionError();
+    const hash = digest(token);
+    const session = this.#sessions.get(hash);
+    if (!session) throw new SessionError();
+    if (session.expiresAt <= this.#time()) {
+      this.#sessions.delete(hash);
+      throw new SessionError();
+    }
+    return session.accountId;
+  }
+  revoke(token) {
+    if (typeof token !== 'string' || !TOKEN.test(token)) return false;
+    return this.#sessions.delete(digest(token));
+  }
+  revokeAccount(accountId) {
+    validateId(accountId);
+    let count = 0;
+    for (const [hash, session] of this.#sessions) {
+      if (session.accountId === accountId) {
+        this.#sessions.delete(hash);
+        count++;
+      }
+    }
+    return count;
+  }
+}

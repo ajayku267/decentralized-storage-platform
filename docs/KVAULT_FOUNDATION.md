@@ -24,3 +24,11 @@ Local, dependency-free authenticated encryption and opaque object storage with a
 ## Legacy remediation (not completed)
 
 The legacy public repository includes tracked logs and an uploaded PDF. Ignore rules prevent future accidental additions but do not remove tracked files or their history. Owner must review whether these contain sensitive data and authorize a coordinated cleanup if needed. Do not open, copy, deploy or further expose these files. Existing backend startup, contract ABI mismatches, demo fallbacks, unsafe private-key collection and authentication weaknesses are not resolved by this isolated package. The legacy server must not be deployed to production.
+
+## Second milestone — authorization boundary implemented
+
+The dependency-free local core now includes a development-only session registry and session-scoped object storage facade. Tokens are random, short-lived, digest-indexed, capacity-limited and revocable. File operations derive identity from the authenticated session, not from request account IDs. The regression suite covers missing credentials, expiry, revocation, capacity, same-object-ID isolation and denial before the storage adapter is invoked.
+
+This is an internal adapter, **not** KINETIK ID registration or production identity verification. Keep token issuance internal and only call after verified identity. No HTTP route, admin bypass, production identity provider, network transport, persistent account system or key recovery exists yet. Do not accept real customer data.
+
+Next: select a standards-based identity provider, implement verified sign-in and session delivery with a test-only environment, and design persistent account/role/device records. Add an independently secured admin boundary restricted to operational metadata.
