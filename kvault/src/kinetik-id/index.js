@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { SessionRegistry } from '../sessions.js';
 import { LocalObjectStore } from '../local-store.js';
+import { DriveService } from '../drive/service.js';
 import { AccountRegistry } from './accounts.js';
 import { AdminRegistry } from './admins.js';
 import { AuditLog } from './audit.js';
@@ -47,7 +48,8 @@ export async function createKinetikId({
   const accountStore = new JsonStore(join(dataDir, 'accounts.json'));
   const adminStore = new JsonStore(join(dataDir, 'admins.json'));
   const usageStore = new JsonStore(join(dataDir, 'usage.json'), { usage: {} });
-  await Promise.all([accountStore.load(), adminStore.load(), usageStore.load()]);
+  const driveStore = new JsonStore(join(dataDir, 'drive.json'), { quotas: {}, objects: {}, versions: {}, keySlots: {} });
+  await Promise.all([accountStore.load(), adminStore.load(), usageStore.load(), driveStore.load()]);
   const outbox = new DevOutbox();
   const challenges = new ChallengeService({ store: accountStore, outbox, now });
   const devices = new DeviceRegistry({ store: accountStore, audit, now });
@@ -84,6 +86,14 @@ export async function createKinetikId({
     audit,
     quotaBytes,
   });
+  const drive = new DriveService({
+    gateway,
+    sessions: userSessions,
+    store: driveStore,
+    audit,
+    now,
+    defaultQuotaBytes: quotaBytes,
+  });
 
   const oidcIssuer = new DevOidcIssuer({
     issuer,
@@ -112,9 +122,10 @@ export async function createKinetikId({
     userSessions,
     adminSessions,
     gateway,
+    drive,
     oidcIssuer,
     oidcClient,
     oidcConfig: Object.freeze({ issuer, clientId, clientSecret, redirectUri }),
-    stores: Object.freeze({ accountStore, adminStore, usageStore }),
+    stores: Object.freeze({ accountStore, adminStore, usageStore, driveStore }),
   });
 }

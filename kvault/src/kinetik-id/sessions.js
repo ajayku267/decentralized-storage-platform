@@ -81,6 +81,27 @@ export class IdentitySessionManager {
     });
   }
 
+  // Re-validates a context against the live session registry and device state.
+  // Storage and Drive operations call this on every request; no context object
+  // is trusted merely because it was minted earlier.
+  async verifyContext(context, { realm = 'user' } = {}) {
+    const info = this.#sessions.verifySessionContext(context, { realm });
+    if (realm === 'user') {
+      if (!this.#devices) throw new TypeError('Device registry required for user sessions');
+      await this.#devices.assertActive(info.accountId, info.deviceId);
+    }
+    return Object.freeze({
+      accountId: info.accountId,
+      deviceId: info.deviceId ?? null,
+      realm: info.realm,
+      mfa: info.mfa === true,
+      role: info.role ?? null,
+      csrfToken: info.csrfToken ?? null,
+      sessionHash: info.sessionHash,
+      expiresAt: info.expiresAt,
+    });
+  }
+
   async rotate(token, { realm = 'user' } = {}) {
     const current = await this.authenticate(token, { realm });
     this.#sessions.revoke(token);

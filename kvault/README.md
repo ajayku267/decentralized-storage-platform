@@ -41,4 +41,10 @@ This is not a production registration, login, passkey, OAuth or MFA service. Nev
 
 `StorageGateway` derives tenant ownership strictly from a verified user session; `owner`/`accountId`/`userId` request parameters are rejected, and admin sessions cannot access storage. `createKinetikId` refuses any environment other than `development`.
 
-See [docs/KINETIK_ID.md](../docs/KINETIK_ID.md) for the architecture, routes, threat model and remaining production gates. The 43-test suite (`npm test`) includes unauthorized and cross-account HTTP regression tests. Do not use with real customer data or deploy as a production service.
+See [docs/KINETIK_ID.md](../docs/KINETIK_ID.md) for the architecture, routes, threat model and remaining production gates. The 57-test suite (`npm test`) includes unauthorized and cross-account HTTP regression tests. Do not use with real customer data or deploy as a production service.
+
+## K·VAULT Drive (development only)
+
+`src/drive/` adds user-controlled key slots (recovery key / passphrase KEK wrapping), encrypted manifests, folders, versioned file uploads/downloads, favorites, trash/restore and authoritative quota enforcement. `StorageGateway` re-verifies the live user session on every operation and reconciles usage from `LocalObjectStore.list()`. `drive-ui/` is a React TypeScript Vite dashboard with WebCrypto AES-GCM envelope interoperability, grid/list views, upload progress, version history and key setup/recovery (`cd drive-ui && npm ci && npm run build`).
+
+See [docs/KVAULT_DRIVE.md](../docs/KVAULT_DRIVE.md) for architecture, routes, limitations and production gates.

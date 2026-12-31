@@ -1,4 +1,4 @@
-import { mkdir, open, link, unlink } from 'node:fs/promises';
+import { mkdir, open, link, readdir, rename, unlink } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { MAX_ENVELOPE_BYTES, validateEnvelope } from './envelope.js';
 import { newId, validateId } from './identity.js';
@@ -38,6 +38,29 @@ export class LocalObjectStore {
       if (ownsTemp) await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; });
     }
   }
+  // Atomic in-place replacement for mutable control objects (e.g. the encrypted
+  // Drive manifest). Immutable file versions continue to use put()/link().
+  async replace(accountId, objectId, value) {
+    const { dir, file } = this.#paths(accountId, objectId);
+    const envelope = validateEnvelope(value);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const temp = join(dir, '.' + newId() + '.tmp');
+    let handle;
+    let ownsTemp = false;
+    try {
+      handle = await open(temp, 'wx', 0o600);
+      ownsTemp = true;
+      await handle.writeFile(envelope);
+      await handle.sync();
+      await handle.close();
+      handle = undefined;
+      await rename(temp, file);
+      return { objectId, bytes: envelope.length };
+    } finally {
+      if (handle) await handle.close();
+      if (ownsTemp) await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
+  }
   async get(accountId, objectId) {
     const { file } = this.#paths(accountId, objectId);
     const handle = await open(file, 'r');
@@ -57,6 +80,37 @@ export class LocalObjectStore {
     } finally {
       await handle.close();
     }
+  }
+  // Authoritative inventory for quota accounting. Only published <32-hex>.kv
+  // regular files inside the caller's namespace are counted; stray temp files,
+  // symlinks and malformed names are ignored and never served.
+  async list(accountId) {
+    const dir = join(this.#root, validateId(accountId));
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+    const objects = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^[a-f0-9]{32}\.kv$/.test(entry.name)) continue;
+      const objectId = entry.name.slice(0, -3);
+      const stat = await open(join(dir, entry.name), 'r').then(async handle => {
+        try {
+          const info = await handle.stat();
+          if (!info.isFile() || info.size > MAX_ENVELOPE_BYTES) {
+            throw new RangeError('Invalid stored object size');
+          }
+          return info.size;
+        } finally {
+          await handle.close();
+        }
+      });
+      objects.push({ objectId, bytes: stat });
+    }
+    return objects.sort((a, b) => a.objectId.localeCompare(b.objectId));
   }
   async remove(accountId, objectId) {
     const { file } = this.#paths(accountId, objectId);

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { MAX_ENVELOPE_BYTES } from '../envelope.js';
+import { handleDriveDashboard, handleDriveRoute } from '../drive/routes.js';
 import { constantTimeEqual } from './crypto.js';
 import { DevOidcIssuer } from './dev-issuer.js';
 import { Errors, IdentityError } from './errors.js';
@@ -126,7 +127,10 @@ class RateLimiter {
 
 // Dependency-free development HTTP API for KINETIK ID and the K·VAULT storage
 // boundary. Every storage operation derives its tenant from a verified session.
-export function createKinetikIdServer(identity, { host = '127.0.0.1', port = 0, maxJsonBytes = 64 * 1024, rateLimit = DEFAULT_RATE_LIMIT } = {}) {
+export function createKinetikIdServer(identity, {
+  host = '127.0.0.1', port = 0, maxJsonBytes = 64 * 1024,
+  rateLimit = DEFAULT_RATE_LIMIT, dashboardDir = null,
+} = {}) {
   const limiter = new RateLimiter(rateLimit);
   const now = Date.now;
   const sameOrigin = (req) => {
@@ -178,6 +182,9 @@ export function createKinetikIdServer(identity, { host = '127.0.0.1', port = 0, 
     if (method === 'GET' && path === '/health') {
       return send(res, 200, { status: 'ok', service: 'kinetik-id', environment: identity.environment });
     }
+    if (await handleDriveDashboard({ req, res, path, method, dashboardDir })) return;
+    if (await handleDriveRoute({ req, res, path, method, url, identity, authenticateRequest,
+      readBody, readJson, send, sendBinary, maxJsonBytes })) return;
 
     // Development outbox: local-only affordance for verifying real challenges.
     if (method === 'GET' && path === '/v1/dev/outbox') {
@@ -367,6 +374,13 @@ export function createKinetikIdServer(identity, { host = '127.0.0.1', port = 0, 
       const { ctx, token } = await authenticateRequest(req, 'admin');
       await identity.admins.authorize(token, 'admins:read', ctx);
       return send(res, 200, { admins: await identity.admins.listAdmins() });
+    }
+    const adminQuota = /^\/v1\/admin\/accounts\/([a-f0-9]{32})\/quota$/.exec(path);
+    if (adminQuota && method === 'POST') {
+      const { ctx, token } = await authenticateRequest(req, 'admin', { stateChanging: true });
+      await identity.admins.authorize(token, 'quotas:manage', ctx);
+      const body = await readJson(req, maxJsonBytes);
+      return send(res, 200, await identity.drive.setQuota(adminQuota[1], body.quotaBytes, ctx));
     }
 
     throw Errors.notFound();

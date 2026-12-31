@@ -59,6 +59,8 @@ Composition root: `kvault/src/kinetik-id/index.js` (`createKinetikId`). HTTP ass
 `StorageGateway` (`kvault/src/kinetik-id/gateway.js`) and `/v1/objects/:objectId` derive the tenant **only** from a verified user `AuthContext`:
 
 - `ctx.realm === 'user'` and a `ctx.accountId` validated as a 128-bit hex ID are mandatory.
+- `StorageGateway` independently re-verifies every context against the live `SessionRegistry` (token hash, expiry, realm, account, device, CSRF, MFA and active device) on **every** operation; forged, revoked, expired and device-revoked contexts fail even if previously valid.
+- Quota is derived from authoritative published envelope bytes via `LocalObjectStore.list(accountId)`; the `usage.json` ledger is reconciled from actual bytes after every mutation and read, so crashes and failed writes cannot leave quota drifted.
 - Request parameters named `owner`, `accountId`, or `userId` are rejected with `400`.
 - Administrator sessions live in a separate store and registry with `realm: 'admin'`; they fail user authentication (`401`) and are rejected by the gateway with `403`.
 - No gateway method accepts an owner or account ID from the caller. Envelopes are stored under the derived account namespace and quota accounting is per derived account.
@@ -89,7 +91,7 @@ A module-load guard refuses any permission matching `object|file|plaintext|ciphe
 
 Run from `kvault/`: `npm test` (Node.js 22+, no dependencies, temporary directories cleaned automatically).
 
-43 tests pass: 24 original foundation tests plus 19 KINETIK ID tests covering scrypt/RFC 6238 TOTP vectors, verification challenges and lockouts, MFA and single-use recovery codes, device revocation, admin mandatory MFA and RBAC, hash-chained audit tampering, OIDC PKCE/RS256 ID-token verification, session rotation, and HTTP regression tests for unauthenticated, cross-account, owner-override, CSRF/Origin, admin data-access, and recovery revocation scenarios.
+57 tests pass: 24 original foundation tests, 19 KINETIK ID tests, and 14 Phase 3 gateway/Drive/browser-interop tests covering scrypt/RFC 6238 TOTP vectors, verification challenges and lockouts, MFA and single-use recovery codes, device revocation, admin mandatory MFA and RBAC, hash-chained audit tampering, OIDC PKCE/RS256 ID-token verification, session rotation, forged/revoked/expired session contexts, authoritative quota reconciliation and concurrent writes, encrypted manifest/version/trash operations, browser↔Node WebCrypto envelope interoperability, and HTTP regression tests for unauthenticated, cross-account, owner-override, CSRF/Origin, admin data-access, and recovery revocation scenarios.
 
 ## Pending before production
 

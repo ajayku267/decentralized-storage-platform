@@ -7,10 +7,11 @@ const MAX_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 10_000;
 const METADATA_KEYS = new Set(['realm', 'deviceId', 'mfa', 'authTime', 'csrfToken', 'role']);
 export class SessionError extends Error {
-  constructor() {
-    super('Invalid or expired session');
+  constructor(code = 'UNAUTHENTICATED') {
+    super(code === 'FORBIDDEN' ? 'Session realm not permitted' : 'Invalid or expired session');
     this.name = 'SessionError';
-    this.code = 'UNAUTHENTICATED';
+    this.code = code;
+    this.status = code === 'FORBIDDEN' ? 403 : 401;
   }
 }
 function digest(token) {
@@ -94,6 +95,35 @@ export class SessionRegistry {
       throw new SessionError();
     }
     return session.accountId;
+  }
+  // Independent verification of a previously issued session context against the
+  // live registry. Callers must never trust a context object on its own: tokens
+  // may be revoked, sessions expire, and metadata may be forged by callers.
+  verifySessionContext(context, { realm = 'user' } = {}) {
+    if (!context || typeof context !== 'object' || Array.isArray(context)) throw new SessionError();
+    if (typeof context.sessionHash !== 'string' || !/^[a-f0-9]{64}$/.test(context.sessionHash)) {
+      throw new SessionError();
+    }
+    const session = this.#sessions.get(context.sessionHash);
+    if (!session) throw new SessionError();
+    if (session.expiresAt <= this.#time()) {
+      this.#sessions.delete(context.sessionHash);
+      throw new SessionError();
+    }
+    if (session.metadata?.realm !== realm || context.realm !== realm) throw new SessionError('FORBIDDEN');
+    if (session.accountId !== context.accountId || session.expiresAt !== context.expiresAt) {
+      throw new SessionError();
+    }
+    if ((session.metadata?.deviceId ?? null) !== (context.deviceId ?? null)) throw new SessionError();
+    if ((session.metadata?.csrfToken ?? null) !== (context.csrfToken ?? null)) throw new SessionError();
+    if (context.mfa !== undefined && session.metadata?.mfa !== context.mfa) throw new SessionError();
+    if (context.role !== undefined && (session.metadata?.role ?? null) !== context.role) throw new SessionError();
+    return Object.freeze({
+      accountId: session.accountId,
+      expiresAt: session.expiresAt,
+      sessionHash: context.sessionHash,
+      ...session.metadata,
+    });
   }
   revoke(token) {
     if (typeof token !== 'string' || !TOKEN.test(token)) return false;
