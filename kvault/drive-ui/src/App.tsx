@@ -59,7 +59,7 @@ export function App() {
   const [folderId, setFolderId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [uploads, setUploads] = useState<Record<string, UploadProgress>>({});
-  const [selectedFile, setSelectedFile] = useState<DecodedFile | null>(null);
+  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -97,20 +97,26 @@ export function App() {
     setKeySlots(slots.keySlots);
     setManifest(loaded);
     setPhase('drive');
+    return { state, manifest: loaded };
   }, [loadEncryptedManifest]);
 
   useEffect(() => {
     (async () => {
       try {
         const me = await api.me();
+        if (!me.accountId) throw new Error('Unable to determine authenticated account');
         setAccountId(me.accountId);
         const cached = sessionStorage.getItem(cacheKey(me.accountId));
         if (cached) {
-          const raw = fromBase64(cached);
-          const key = await importAesKey(raw);
-          setMasterKey(key);
-          await loadWorkspace(me.accountId, key);
-          return;
+          try {
+            const raw = fromBase64(cached);
+            const key = await importAesKey(raw);
+            setMasterKey(key);
+            await loadWorkspace(me.accountId, key);
+            return;
+          } catch {
+            sessionStorage.removeItem(cacheKey(me.accountId));
+          }
         }
         const state = await api.state();
         setDriveState(state);
@@ -249,9 +255,44 @@ export function App() {
   async function uploadFiles(files: FileList | File[], targetFileId?: string) {
     if (!accountId || !masterKey || !manifest || !driveState) return;
     setBusy(true);
+    // Batch uploads must advance the manifest and CAS version locally between
+    // files; React state from this render is stale for subsequent iterations.
+    let workingManifest = manifest;
+    let workingVersion = driveState.manifestVersion;
+    let availableBytes = driveState.availableBytes;
+    const commitNext = async (next: Manifest, progressName: string): Promise<DriveState | null> => {
+      const label = `Saving ${progressName}`;
+      const envelope = await seal(
+        new TextEncoder().encode(JSON.stringify(next)), masterKey,
+        { accountId, objectId: driveState.manifestObjectId }
+      );
+      try {
+        const state = await api.putManifest(envelope, workingVersion, percent =>
+          setUploads(prev => ({ ...prev, [label]: { name: progressName, percent } })));
+        workingManifest = next;
+        workingVersion = state.manifestVersion;
+        availableBytes = state.availableBytes;
+        setManifest(next);
+        setDriveState(state);
+        setUploads(prev => { const copy = { ...prev }; delete copy[label]; return copy; });
+        return state;
+      } catch (error) {
+        setUploads(prev => { const copy = { ...prev }; delete copy[label]; return copy; });
+        if (error instanceof ApiError && error.code === 'CONFLICT') {
+          const fresh = await loadWorkspace(accountId, masterKey);
+          workingManifest = fresh.manifest;
+          workingVersion = fresh.state.manifestVersion;
+          availableBytes = fresh.state.availableBytes;
+          notify('error', 'Manifest changed elsewhere; reloaded the latest version. Please retry.');
+        } else {
+          notify('error', error instanceof Error ? error.message : 'Unable to save manifest');
+        }
+        return null;
+      }
+    };
     try {
       for (const file of Array.from(files)) {
-        if (file.size + 32 > driveState.availableBytes) {
+        if (file.size + 32 > availableBytes) {
           notify('error', `Not enough quota for ${file.name}`);
           continue;
         }
@@ -261,29 +302,37 @@ export function App() {
         const envelope = await seal(plaintext, masterKey, scope);
         const label = `Encrypting & uploading ${file.name}`;
         setUploads(prev => ({ ...prev, [label]: { name: file.name, percent: 0 } }));
+        let uploaded = false;
         try {
           await api.putObject(objectId, envelope, percent =>
             setUploads(prev => ({ ...prev, [label]: { name: file.name, percent } })));
+          uploaded = true;
         } finally {
           setUploads(prev => { const copy = { ...prev }; delete copy[label]; return copy; });
         }
         const now = Date.now();
         let next: Manifest;
         if (targetFileId) {
-          next = addFileVersion(manifest, {
+          next = addFileVersion(workingManifest, {
             fileId: targetFileId, versionId: randomHex(16), objectId, bytes: envelope.length, now,
           });
         } else {
           const fileId = randomHex(16);
-          next = createFile(manifest, {
+          next = createFile(workingManifest, {
             fileId, folderId: view === 'files' ? folderId : null,
             nameEnvelope: await encryptName(file.name, masterKey, accountId, fileId),
             mimeEnvelope: await encryptMime(file.type || 'application/octet-stream', masterKey, accountId, fileId),
             versionId: randomHex(16), objectId, bytes: envelope.length, now,
           });
         }
-        if (await commitManifest(next, `Saving ${file.name}`)) {
+        const saved = await commitNext(next, `Saving ${file.name}`);
+        if (saved) {
           notify('success', targetFileId ? `New version uploaded for ${file.name}` : `Uploaded ${file.name}`);
+        } else if (uploaded) {
+          // Avoid leaving orphaned ciphertext when the manifest commit fails.
+          await api.deleteObject(objectId).catch(() => { /* best-effort */ });
+          const state = await api.state().catch(() => null);
+          if (state) { availableBytes = state.availableBytes; setDriveState(state); }
         }
       }
       const state = await api.state();
@@ -378,6 +427,10 @@ export function App() {
     })().catch(error => { if (active) notify('error', error instanceof Error ? error.message : 'Unable to decrypt manifest'); });
     return () => { active = false; };
   }, [manifest, masterKey, accountId, notify]);
+
+  const selectedFile = useMemo(() =>
+    decodedData?.files.find(f => f.fileId === selectedFileId) ?? null,
+  [decodedData, selectedFileId]);
 
   const visibleFolders = useMemo(() => {
     if (!decodedData) return [];
@@ -589,7 +642,7 @@ export function App() {
                 <div key={file.fileId} className={`node-card ${layout}`} onDoubleClick={() => handleDownload(file)}>
                   <div className="node-icon">📄</div>
                   <div className="node-body">
-                    <button className="node-title" onClick={() => setSelectedFile(file)}>{file.name}</button>
+                    <button className="node-title" onClick={() => setSelectedFileId(file.fileId)}>{file.name}</button>
                     <div className="node-meta">{formatBytes(file.size)} · {file.versions.length} version{file.versions.length === 1 ? '' : 's'} · {formatDate(file.updatedAt)}</div>
                   </div>
                   <div className="node-actions">
@@ -617,7 +670,7 @@ export function App() {
 
           {selectedFile && (
             <aside className="detail-panel">
-              <div className="detail-head"><h3>{selectedFile.name}</h3><button onClick={() => setSelectedFile(null)}>✕</button></div>
+              <div className="detail-head"><h3>{selectedFile.name}</h3><button onClick={() => setSelectedFileId(null)}>✕</button></div>
               <p className="muted small">{selectedFile.mime} · {formatBytes(selectedFile.size)}</p>
               <button className="primary full" onClick={() => handleDownload(selectedFile)}>⬇ Download current version</button>
               <label className="button full file-picker">

@@ -111,7 +111,11 @@ export class ApiClient {
   }
 
   async me(): Promise<{ accountId: string }> {
-    return this.json('/v1/auth/me');
+    const result = await this.json<{
+      account?: { accountId: string }; accountId?: string; csrfToken?: string | null;
+    }>('/v1/auth/me');
+    if (result.csrfToken) this.setCsrf(result.csrfToken);
+    return { accountId: result.account?.accountId ?? result.accountId ?? '' };
   }
 
   async logout(): Promise<void> {
@@ -130,7 +134,7 @@ export class ApiClient {
   keySlot(slotId: string): Promise<Uint8Array | null> { return this.binary(`/v1/drive/key-slots/${slotId}`); }
   deleteKeySlot(slotId: string): Promise<unknown> { return this.json(`/v1/drive/key-slots/${slotId}`, 'DELETE'); }
 
-  putManifest(envelope: Uint8Array, version: number, onProgress?: (percent: number) => void): Promise<{ manifestVersion: number }> {
+  putManifest(envelope: Uint8Array, version: number, onProgress?: (percent: number) => void): Promise<DriveState> {
     return this.upload('/v1/drive/manifest', envelope,
       { 'x-kinetik-manifest-version': String(version) }, onProgress).then(() => this.state());
   }

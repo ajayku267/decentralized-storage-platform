@@ -154,8 +154,14 @@ test('DriveService enforces session ownership, manifest CAS, versioning and quot
   assert.equal((await id.drive.listKeySlots(alice.ctx)).length, 1);
   assert.deepEqual(await id.drive.getKeySlot(alice.ctx, slot.slotId), slotEnvelope);
   await assert.rejects(id.drive.getKeySlot(bob.ctx, slot.slotId), err => err.code === 'NOT_FOUND');
+  // Generic object routes must not expose or delete wrapped key slots.
+  await assert.rejects(id.drive.downloadObject(alice.ctx, slot.slotId), err => err.code === 'NOT_FOUND');
+  await assert.rejects(id.drive.deleteObject(alice.ctx, slot.slotId), err => err.code === 'NOT_FOUND');
+  await assert.rejects(id.drive.createKeySlot(alice.ctx, slotEnvelope, { slotId }), err => err.code === 'CONFLICT');
 
   const manifestId = manifestObjectId(alice.accountId);
+  await assert.rejects(id.drive.createKeySlot(alice.ctx, slotEnvelope, { slotId: manifestId }),
+    err => err.code === 'INVALID_INPUT');
   const manifestScope = { accountId: alice.accountId, objectId: manifestId };
   const obj1Id = newId();
   const obj1 = seal(Buffer.from('v1'), masterKey,

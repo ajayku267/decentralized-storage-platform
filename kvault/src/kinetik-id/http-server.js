@@ -257,9 +257,15 @@ export function createKinetikIdServer(identity, {
       return send(res, 200, { revoked: true });
     }
     if (path === '/v1/auth/me' && method === 'GET') {
-      const { ctx } = await authenticateRequest(req, 'user');
+      const { ctx, viaCookie } = await authenticateRequest(req, 'user');
       const account = await identity.accounts.getAccount(ctx.accountId);
-      return send(res, 200, { account, deviceId: ctx.deviceId, sessionExpiresAt: ctx.expiresAt });
+      return send(res, 200, {
+        account,
+        deviceId: ctx.deviceId,
+        sessionExpiresAt: ctx.expiresAt,
+        // Cookie sessions need the current CSRF token after a page reload.
+        csrfToken: viaCookie ? ctx.csrfToken : null,
+      });
     }
     if (path === '/v1/auth/usage' && method === 'GET') {
       const { ctx } = await authenticateRequest(req, 'user');

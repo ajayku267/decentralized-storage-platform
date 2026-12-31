@@ -106,6 +106,7 @@ test('Drive HTTP routes enforce per-account isolation and hide user plaintext', 
   assert.deepEqual(slotGet.data, slotEnvelope);
   assert.equal((await call(`/v1/drive/key-slots/${slotId}`, { token: bob.token })).status, 404);
   assert.equal((await call('/v1/drive/key-slots', { token: bob.token })).data.keySlots.length, 0);
+  assert.equal((await call(`/v1/drive/objects/${slotId}`, { token: alice.token })).status, 404);
 
   // Encrypted object upload and download.
   const objectId = newId();
@@ -140,6 +141,10 @@ test('Drive HTTP routes enforce per-account isolation and hide user plaintext', 
 
   // Encrypted manifest with CAS and cross-account isolation.
   const manifestId = manifestObjectId(alice.accountId);
+  assert.equal((await call('/v1/drive/key-slots', {
+    method: 'POST', token: alice.token,
+    body: { slotId: manifestId, label: 'recovery', envelope: slotEnvelope.toString('base64') },
+  })).status, 400);
   const manifestScope = { accountId: alice.accountId, objectId: manifestId };
   const manifest = emptyManifest();
   const manifestEnvelope = encryptManifest(manifest, masterKey, manifestScope);
@@ -205,6 +210,13 @@ test('Drive cookie sessions require CSRF for state-changing operations', async t
   assert.equal((await call('/v1/drive/key-slots', {
     method: 'POST', cookie, csrf, body: {},
   })).status, 400); // invalid payload, but CSRF accepted
+  // After a page reload the dashboard recovers the current CSRF token from /me.
+  const me = await call('/v1/auth/me', { cookie });
+  assert.equal(me.status, 200);
+  assert.equal(typeof me.data.csrfToken, 'string');
+  assert.equal((await call('/v1/drive/key-slots', {
+    method: 'POST', cookie, csrf: me.data.csrfToken, body: {},
+  })).status, 400);
   const created = await user('unused-cookie-drive@example.test');
   assert.equal(created.accountId.length, 32);
 });

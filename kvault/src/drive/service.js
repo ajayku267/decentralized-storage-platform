@@ -161,8 +161,11 @@ export class DriveService {
     const accountId = await this.#account(ctx);
     this.#envelope(envelope);
     validateId(slotId);
+    if (slotId === manifestObjectId(accountId)) throw Errors.invalidInput('Reserved object ID');
     if (typeof label !== 'string' || label.length > 64) throw Errors.invalidInput('Invalid key slot label');
     return this.#serialize(accountId, async () => {
+      const collision = await this.#store.read(state => Boolean(state.objects?.[accountId]?.[slotId]));
+      if (collision) throw Errors.conflict('Object ID already in use');
       await this.#assertQuota(ctx, accountId, envelope.length);
       const result = await this.#gateway.put(ctx, slotId, envelope);
       const entry = Object.freeze({ slotId, objectId: slotId, label, createdAt: this.#now() });
@@ -236,10 +239,11 @@ export class DriveService {
     });
   }
 
+  // Generic file-version routes never expose key slots or the control manifest.
   async #assertOwnedObject(accountId, objectId) {
     validateId(objectId);
     const entry = await this.#store.read(state => state.objects?.[accountId]?.[objectId] ?? null);
-    if (!entry) throw Errors.notFound('Drive object not found');
+    if (!entry || entry.kind !== 'file_version') throw Errors.notFound('Drive object not found');
     return entry;
   }
 

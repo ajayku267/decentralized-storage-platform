@@ -42,7 +42,7 @@ Browser (drive-ui)                     Loopback API (src/kinetik-id/http-server.
 - `POST /v1/admin/accounts/:accountId/quota` (requires `quotas:manage` admin RBAC, operational metadata only)
 - `GET /drive` serves the compiled dashboard from the same origin with strict CSP, no-store, and path-traversal protection.
 
-All `/v1/drive/*` routes reject `owner`, `accountId` and `userId` query parameters, require a verified user session (cookie sessions require CSRF), and re-verify on every service/gateway call. Admin sessions cannot read user objects, manifests or key slots.
+All `/v1/drive/*` routes reject `owner`, `accountId` and `userId` query parameters, require a verified user session (cookie sessions require CSRF), and re-verify on every service/gateway call. Generic `/v1/drive/objects/*` routes accept only `file_version` objects; wrapped key slots and the control manifest are reachable exclusively through their dedicated routes. `/v1/auth/me` returns the current `csrfToken` for cookie sessions so the dashboard can restore state-changing capability after a page reload. Admin sessions cannot read user objects, manifests or key slots.
 
 ## Dashboard development workflow
 
@@ -63,6 +63,8 @@ The compiled `dist/` can be passed as `dashboardDir` to `createKinetikIdServer(i
 - `test/drive.test.js` — WebCrypto↔Node envelope interop, master/recovery/passphrase key wrapping, encrypted manifest operations, versions, favorites, trash cascade/restore/purge, DriveService ownership and CAS.
 - `test/drive-http.test.js` — HTTP cross-account isolation, owner-parameter rejection, encrypted manifest CAS, cookie CSRF enforcement, admin quota-only access, session revocation, dashboard asset CSP and path traversal.
 - `test/drive-ui-crypto.test.js` — direct browser crypto source ↔ Node backend interoperability.
+
+The compiled dashboard was also exercised end-to-end in a real browser against a loopback server using synthetic accounts and files: registration/verification, setup and one-time recovery key display, passphrase and recovery-key unlock, reload auto-unlock with CSRF recovery, folder creation, multi-file encrypted uploads, version upload and history refresh, download/decrypt, favorites, list view, trash/restore/empty-trash, and quota update. Server state files were scanned to confirm no filenames, plaintext, passwords or key material persisted server-side.
 
 ## Limitations and production gates
 
