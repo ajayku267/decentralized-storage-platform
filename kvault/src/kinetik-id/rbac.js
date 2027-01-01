@@ -2,10 +2,17 @@
 // metadata; no role may read, decrypt, or issue sessions for user object storage.
 export const ADMIN_ROLES = Object.freeze({
   'service-viewer': Object.freeze(['service:health:read', 'audit:read']),
-  'account-operator': Object.freeze(['accounts:read', 'accounts:disable', 'devices:read', 'quotas:manage', 'service:health:read']),
+  'account-operator': Object.freeze([
+    'accounts:read', 'accounts:disable', 'accounts:enable',
+    'devices:read', 'devices:revoke',
+    'sessions:read', 'sessions:revoke',
+    'quotas:manage', 'service:health:read',
+  ]),
   'security-admin': Object.freeze([
-    'accounts:read', 'accounts:disable', 'devices:read', 'quotas:manage',
-    'audit:read', 'admins:read', 'service:health:read',
+    'accounts:read', 'accounts:disable', 'accounts:enable',
+    'devices:read', 'devices:revoke',
+    'sessions:read', 'sessions:revoke',
+    'quotas:manage', 'audit:read', 'admins:read', 'service:health:read',
   ]),
 });
 

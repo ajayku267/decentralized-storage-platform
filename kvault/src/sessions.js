@@ -52,6 +52,8 @@ export class SessionRegistry {
     this.#ttl = ttlMs;
     this.#limit = maxSessions;
   }
+  get ttlMs() { return this.#ttl; }
+  get maxSessions() { return this.#limit; }
   #time() {
     const time = this.#now();
     if (!Number.isSafeInteger(time) || time < 0 || time > Number.MAX_SAFE_INTEGER - MAX_TTL_MS) throw new Error('Invalid clock');
@@ -150,5 +152,25 @@ export class SessionRegistry {
       }
     }
     return count;
+  }
+  // Operational listing only: returns no tokens, no hashes, no CSRF secrets.
+  listActive({ realm = null, accountId = null } = {}) {
+    const now = this.#time();
+    const out = [];
+    for (const [hash, session] of this.#sessions) {
+      if (session.expiresAt <= now) { this.#sessions.delete(hash); continue; }
+      if (realm && session.metadata?.realm !== realm) continue;
+      if (accountId && session.accountId !== accountId) continue;
+      out.push(Object.freeze({
+        accountId: session.accountId,
+        expiresAt: session.expiresAt,
+        realm: session.metadata?.realm ?? null,
+        deviceId: session.metadata?.deviceId ?? null,
+        mfa: session.metadata?.mfa === true,
+        role: session.metadata?.role ?? null,
+        authTime: session.metadata?.authTime ?? null,
+      }));
+    }
+    return out.sort((a, b) => (b.authTime ?? 0) - (a.authTime ?? 0) || a.accountId.localeCompare(b.accountId));
   }
 }

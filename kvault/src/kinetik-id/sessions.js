@@ -1,4 +1,4 @@
-import { validateId } from '../identity.js';
+﻿import { validateId } from '../identity.js';
 import { randomHex } from './crypto.js';
 import { Errors } from './errors.js';
 
@@ -24,6 +24,9 @@ export class IdentitySessionManager {
     this.#audit = audit;
     this.#now = now;
   }
+
+  get ttlMs() { return this.#sessions.ttlMs; }
+  get maxSessions() { return this.#sessions.maxSessions; }
 
   async issue(accountId, { deviceId, realm = 'user', mfa = false, role = null } = {}) {
     validateId(accountId);
@@ -126,7 +129,7 @@ export class IdentitySessionManager {
     return this.#sessions.revokeAccount(accountId);
   }
 
-  async revokeDevice(accountId, deviceId, actorId = accountId) {
+  async revokeDevice(accountId, deviceId, actor = { realm: 'user', actorId: accountId }) {
     validateId(accountId);
     validateId(deviceId);
     const revoked = this.#sessions.revokeWhere(session =>
@@ -134,8 +137,26 @@ export class IdentitySessionManager {
     );
     if (revoked) {
       await this.#audit.append({
-        actorRealm: 'user', actorId, action: 'session.revoked_device',
-        targetType: 'device', targetId: deviceId, detail: { revoked },
+        actorRealm: actor?.realm ?? 'user', actorId: actor?.actorId ?? accountId,
+        action: 'session.revoked_device',
+        targetType: 'device', targetId: deviceId, detail: { revoked, accountId },
+      });
+    }
+    return revoked;
+  }
+
+  // Operational metadata only. Never returns tokens, hashes, or CSRF secrets.
+  listActive({ realm = null, accountId = null } = {}) {
+    return this.#sessions.listActive({ realm, accountId });
+  }
+
+  async revokeAllUserSessions(actor) {
+    const revoked = this.#sessions.revokeWhere(session => session.metadata?.realm === 'user');
+    if (revoked > 0) {
+      await this.#audit.append({
+        actorRealm: actor?.realm ?? 'admin', actorId: actor?.actorId ?? null,
+        action: 'session.revoked_all_user',
+        targetType: 'session', targetId: null, detail: { revoked },
       });
     }
     return revoked;

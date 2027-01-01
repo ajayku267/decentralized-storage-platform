@@ -1,9 +1,11 @@
 import { createServer } from 'node:http';
 import { MAX_ENVELOPE_BYTES } from '../envelope.js';
 import { handleDriveDashboard, handleDriveRoute } from '../drive/routes.js';
+import { handleAdminDashboard } from './admin-routes.js';
 import { constantTimeEqual } from './crypto.js';
 import { DevOidcIssuer } from './dev-issuer.js';
 import { Errors, IdentityError } from './errors.js';
+import { ADMIN_ROLES } from './rbac.js';
 
 const TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 const OBJECT_ID_PATTERN = /^[a-f0-9]{32}$/;
@@ -129,7 +131,7 @@ class RateLimiter {
 // boundary. Every storage operation derives its tenant from a verified session.
 export function createKinetikIdServer(identity, {
   host = '127.0.0.1', port = 0, maxJsonBytes = 64 * 1024,
-  rateLimit = DEFAULT_RATE_LIMIT, dashboardDir = null,
+  rateLimit = DEFAULT_RATE_LIMIT, dashboardDir = null, adminDashboardDir = null,
 } = {}) {
   const limiter = new RateLimiter(rateLimit);
   const now = Date.now;
@@ -172,6 +174,12 @@ export function createKinetikIdServer(identity, {
     return { ctx, token, viaCookie };
   }
 
+  async function adminAccess(req, permission, stateChanging = false) {
+    const result = await authenticateRequest(req, 'admin', { stateChanging });
+    await identity.admins.authorize(result.token, permission, result.ctx);
+    return result;
+  }
+
   async function handle(req, res) {
     const url = new URL(req.url, `http://${req.headers.host || '127.0.0.1'}`);
     const path = url.pathname;
@@ -183,6 +191,7 @@ export function createKinetikIdServer(identity, {
       return send(res, 200, { status: 'ok', service: 'kinetik-id', environment: identity.environment });
     }
     if (await handleDriveDashboard({ req, res, path, method, dashboardDir })) return;
+    if (await handleAdminDashboard({ req, res, path, method, adminDashboardDir })) return;
     if (await handleDriveRoute({ req, res, path, method, url, identity, authenticateRequest,
       readBody, readJson, send, sendBinary, maxJsonBytes })) return;
 
@@ -344,49 +353,152 @@ export function createKinetikIdServer(identity, {
       return send(res, 200, { revoked: true });
     }
     if (path === '/v1/admin/me' && method === 'GET') {
-      const { ctx } = await authenticateRequest(req, 'admin');
+      const { ctx, viaCookie } = await authenticateRequest(req, 'admin');
       const admin = await identity.admins.getAdmin(ctx.accountId);
-      return send(res, 200, { admin, mfa: ctx.mfa, expiresAt: ctx.expiresAt });
+      return send(res, 200, {
+        admin, mfa: ctx.mfa, expiresAt: ctx.expiresAt,
+        permissions: ADMIN_ROLES[ctx.role] ?? [],
+        csrfToken: viaCookie ? ctx.csrfToken : null,
+      });
+    }
+    if (path === '/v1/admin/overview' && method === 'GET') {
+      await adminAccess(req, 'service:health:read');
+      return send(res, 200, await identity.control.overview());
     }
     if (path === '/v1/admin/accounts' && method === 'GET') {
-      const { ctx, token } = await authenticateRequest(req, 'admin');
-      await identity.admins.authorize(token, 'accounts:read', ctx);
-      return send(res, 200, { accounts: await identity.accounts.listAccounts() });
+      await adminAccess(req, 'accounts:read');
+      const search = url.searchParams.get('search');
+      const status = url.searchParams.get('status');
+      if (status !== null && status !== '' && !['active', 'disabled'].includes(status)) {
+        throw Errors.invalidInput('Invalid account status filter');
+      }
+      if (search !== null && search.length > 128) throw Errors.invalidInput('Invalid search filter');
+      const limitParam = url.searchParams.get('limit');
+      const limit = limitParam === null ? 100 : Number(limitParam);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) throw Errors.invalidInput('Invalid limit');
+      const needle = (search ?? '').trim().toLowerCase();
+      const all = await identity.accounts.listAccounts({ limit: 500 });
+      const filtered = all.filter(account =>
+        (!status || account.status === status) &&
+        (!needle || account.accountId.includes(needle) || account.email.toLowerCase().includes(needle) ||
+          (account.displayName ?? '').toLowerCase().includes(needle))
+      ).slice(0, limit);
+      const [devices, sessions] = await Promise.all([
+        identity.devices.listAll(),
+        Promise.resolve(identity.userSessions.listActive({ realm: 'user' })),
+      ]);
+      const enriched = [];
+      for (const account of filtered) {
+        const storage = await identity.drive.inspectAccount(account.accountId);
+        enriched.push({
+          ...account,
+          usageBytes: storage.usageBytes,
+          quotaBytes: storage.quotaBytes,
+          objectCount: storage.objectCount,
+          mfaEnabled: account.mfaEnabled,
+          deviceCount: devices.filter(d => d.accountId === account.accountId && !d.revokedAt).length,
+          activeSessions: sessions.filter(s => s.accountId === account.accountId).length,
+        });
+      }
+      return send(res, 200, { accounts: enriched, total: all.length });
+    }
+    const adminAccountDetail = /^\/v1\/admin\/accounts\/([a-f0-9]{32})$/.exec(path);
+    if (adminAccountDetail && method === 'GET') {
+      await adminAccess(req, 'accounts:read');
+      return send(res, 200, await identity.control.accountDetails(adminAccountDetail[1]));
     }
     const adminDisable = /^\/v1\/admin\/accounts\/([a-f0-9]{32})\/disable$/.exec(path);
     if (adminDisable && method === 'POST') {
-      const { ctx, token } = await authenticateRequest(req, 'admin', { stateChanging: true });
-      await identity.admins.authorize(token, 'accounts:disable', ctx);
+      const { ctx } = await adminAccess(req, 'accounts:disable', true);
       await identity.accounts.setStatus(adminDisable[1], 'disabled', ctx);
       return send(res, 200, { accountId: adminDisable[1], status: 'disabled' });
     }
-    const adminDevices = /^\/v1\/admin\/devices\/([a-f0-9]{32})$/.exec(path);
-    if (adminDevices && method === 'GET') {
-      const { ctx, token } = await authenticateRequest(req, 'admin');
-      await identity.admins.authorize(token, 'devices:read', ctx);
-      return send(res, 200, { devices: await identity.devices.list(adminDevices[1]) });
-    }
-    if (path === '/v1/admin/audit' && method === 'GET') {
-      const { ctx, token } = await authenticateRequest(req, 'admin');
-      await identity.admins.authorize(token, 'audit:read', ctx);
-      return send(res, 200, { entries: await identity.audit.read() });
-    }
-    if (path === '/v1/admin/health' && method === 'GET') {
-      const { ctx, token } = await authenticateRequest(req, 'admin');
-      await identity.admins.authorize(token, 'service:health:read', ctx);
-      return send(res, 200, { status: 'ok', environment: identity.environment, auditChain: await identity.audit.verify() });
-    }
-    if (path === '/v1/admin/admins' && method === 'GET') {
-      const { ctx, token } = await authenticateRequest(req, 'admin');
-      await identity.admins.authorize(token, 'admins:read', ctx);
-      return send(res, 200, { admins: await identity.admins.listAdmins() });
+    const adminEnable = /^\/v1\/admin\/accounts\/([a-f0-9]{32})\/enable$/.exec(path);
+    if (adminEnable && method === 'POST') {
+      const { ctx } = await adminAccess(req, 'accounts:enable', true);
+      await identity.accounts.setStatus(adminEnable[1], 'active', ctx);
+      return send(res, 200, { accountId: adminEnable[1], status: 'active' });
     }
     const adminQuota = /^\/v1\/admin\/accounts\/([a-f0-9]{32})\/quota$/.exec(path);
     if (adminQuota && method === 'POST') {
-      const { ctx, token } = await authenticateRequest(req, 'admin', { stateChanging: true });
-      await identity.admins.authorize(token, 'quotas:manage', ctx);
+      const { ctx } = await adminAccess(req, 'quotas:manage', true);
       const body = await readJson(req, maxJsonBytes);
       return send(res, 200, await identity.drive.setQuota(adminQuota[1], body.quotaBytes, ctx));
+    }
+    const adminAccountDevices = /^\/v1\/admin\/accounts\/([a-f0-9]{32})\/devices$/.exec(path);
+    if (adminAccountDevices && method === 'GET') {
+      await adminAccess(req, 'devices:read');
+      return send(res, 200, { devices: await identity.devices.list(adminAccountDevices[1]) });
+    }
+    const adminDeviceRevoke = /^\/v1\/admin\/accounts\/([a-f0-9]{32})\/devices\/([a-f0-9]{32})\/revoke$/.exec(path);
+    if (adminDeviceRevoke && method === 'POST') {
+      const { ctx } = await adminAccess(req, 'devices:revoke', true);
+      const [, accountId, deviceId] = adminDeviceRevoke;
+      await identity.devices.find(accountId, deviceId);
+      await identity.devices.revoke(accountId, deviceId, { realm: 'admin', actorId: ctx.accountId });
+      const sessionsRevoked = await identity.userSessions.revokeDevice(accountId, deviceId,
+        { realm: 'admin', actorId: ctx.accountId });
+      return send(res, 200, { accountId, deviceId, revoked: true, sessionsRevoked });
+    }
+    const adminRevokeAccountSessions = /^\/v1\/admin\/accounts\/([a-f0-9]{32})\/sessions\/revoke$/.exec(path);
+    if (adminRevokeAccountSessions && method === 'POST') {
+      const { ctx } = await adminAccess(req, 'sessions:revoke', true);
+      return send(res, 200, await identity.control.revokeAccountSessions(adminRevokeAccountSessions[1], ctx));
+    }
+    if (path === '/v1/admin/storage' && method === 'GET') {
+      await adminAccess(req, 'quotas:manage');
+      return send(res, 200, await identity.control.storageAnalytics());
+    }
+    if (path === '/v1/admin/devices' && method === 'GET') {
+      await adminAccess(req, 'devices:read');
+      return send(res, 200, { devices: await identity.control.deviceInventory() });
+    }
+    const adminDevices = /^\/v1\/admin\/devices\/([a-f0-9]{32})$/.exec(path);
+    if (adminDevices && method === 'GET') {
+      await adminAccess(req, 'devices:read');
+      return send(res, 200, { devices: await identity.devices.list(adminDevices[1]) });
+    }
+    if (path === '/v1/admin/sessions' && method === 'GET') {
+      await adminAccess(req, 'sessions:read');
+      return send(res, 200, { sessions: identity.control.sessionInventory({ realm: url.searchParams.get('realm') }) });
+    }
+    if (path === '/v1/admin/sessions/revoke-user-all' && method === 'POST') {
+      const { ctx } = await adminAccess(req, 'sessions:revoke', true);
+      return send(res, 200, await identity.control.revokeAllUserSessions(ctx));
+    }
+    if (path === '/v1/admin/security' && method === 'GET') {
+      await adminAccess(req, 'admins:read');
+      return send(res, 200, await identity.control.securityPosture());
+    }
+    if (path === '/v1/admin/audit' && method === 'GET') {
+      await adminAccess(req, 'audit:read');
+      const entries = await identity.control.auditQuery({
+        search: url.searchParams.get('search') ?? '',
+        action: url.searchParams.get('action') ?? '',
+        realm: url.searchParams.get('realm') ?? '',
+        limit: url.searchParams.get('limit') ?? 100,
+      });
+      return send(res, 200, { entries, chain: await identity.audit.verify() });
+    }
+    if (path === '/v1/admin/health' && method === 'GET') {
+      await adminAccess(req, 'service:health:read');
+      const overview = await identity.control.overview();
+      return send(res, 200, {
+        status: 'ok', environment: identity.environment, at: overview.generatedAt,
+        auditChain: await identity.audit.verify(), totals: overview.totals,
+      });
+    }
+    if (path === '/v1/admin/admins' && method === 'GET') {
+      await adminAccess(req, 'admins:read');
+      return send(res, 200, { admins: await identity.admins.listAdmins() });
+    }
+    if (path === '/v1/admin/settings' && method === 'GET') {
+      await adminAccess(req, 'service:health:read');
+      return send(res, 200, identity.control.settings());
+    }
+    if (path === '/v1/admin/maintenance/reconcile' && method === 'POST') {
+      const { ctx } = await adminAccess(req, 'quotas:manage', true);
+      return send(res, 200, await identity.control.reconcile(ctx));
     }
 
     throw Errors.notFound();

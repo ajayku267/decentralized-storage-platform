@@ -6,6 +6,7 @@ const MAX_ACTIVE_DEVICES = 10;
 function sanitizeDevice(device) {
   return Object.freeze({
     deviceId: device.deviceId,
+    accountId: device.accountId,
     label: device.label,
     userAgent: device.userAgent,
     createdAt: device.createdAt,
@@ -87,9 +88,27 @@ export class DeviceRegistry {
     );
   }
 
-  async revoke(accountId, deviceId, actorRealm = 'user', actorId = accountId) {
+  // Control-plane inventory only: sanitized operational metadata across tenants.
+  async listAll() {
+    return this.#store.read(state => Object.values(state.devices).map(sanitizeDevice));
+  }
+
+  async find(accountId, deviceId) {
     validateId(accountId);
     validateId(deviceId);
+    return this.#store.read(state => {
+      const device = state.devices[deviceId];
+      if (!device || device.accountId !== accountId) throw Errors.notFound('Device not found');
+      return sanitizeDevice(device);
+    });
+  }
+
+  async revoke(accountId, deviceId, actor = 'user') {
+    validateId(accountId);
+    validateId(deviceId);
+    const { actorRealm, actorId } = typeof actor === 'string'
+      ? { actorRealm: actor, actorId: actor === 'user' ? accountId : null }
+      : { actorRealm: actor?.realm ?? 'user', actorId: actor?.actorId ?? accountId };
     const revokedAt = await this.#store.update(state => {
       const device = state.devices[deviceId];
       if (!device || device.accountId !== accountId) return null;
@@ -106,8 +125,11 @@ export class DeviceRegistry {
     return Boolean(revokedAt);
   }
 
-  async revokeAll(accountId, actorRealm = 'system', actorId = null) {
+  async revokeAll(accountId, actor = 'system') {
     validateId(accountId);
+    const { actorRealm, actorId } = typeof actor === 'string'
+      ? { actorRealm: actor, actorId: actor === 'user' ? accountId : null }
+      : { actorRealm: actor?.realm ?? 'system', actorId: actor?.actorId ?? null };
     const revoked = await this.#store.update(state => {
       const now = this.#now();
       const ids = [];

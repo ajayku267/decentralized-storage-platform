@@ -6,6 +6,7 @@ import { AccountRegistry } from './accounts.js';
 import { AdminRegistry } from './admins.js';
 import { AuditLog } from './audit.js';
 import { ChallengeService, DevOutbox } from './challenges.js';
+import { ControlPlane } from './control.js';
 import { DevOidcIssuer } from './dev-issuer.js';
 import { DeviceRegistry } from './devices.js';
 import { StorageGateway } from './gateway.js';
@@ -13,7 +14,7 @@ import { IdentitySessionManager } from './sessions.js';
 import { JsonStore } from './store.js';
 import { OidcClient } from './oidc.js';
 
-export { AccountRegistry, AdminRegistry, AuditLog, ChallengeService, DevOutbox, DevOidcIssuer,
+export { AccountRegistry, AdminRegistry, AuditLog, ChallengeService, ControlPlane, DevOutbox, DevOidcIssuer,
   DeviceRegistry, IdentitySessionManager, JsonStore, OidcClient, StorageGateway };
 export * from './errors.js';
 export * from './rbac.js';
@@ -85,6 +86,7 @@ export async function createKinetikId({
     usageStore,
     audit,
     quotaBytes,
+    quotaFor: accountId => driveStore.read(state => state.quotas?.[accountId] ?? quotaBytes),
   });
   const drive = new DriveService({
     gateway,
@@ -93,6 +95,19 @@ export async function createKinetikId({
     audit,
     now,
     defaultQuotaBytes: quotaBytes,
+  });
+
+  const control = new ControlPlane({
+    accounts,
+    admins,
+    devices,
+    userSessions,
+    adminSessions,
+    drive,
+    gateway,
+    audit,
+    store: accountStore,
+    now,
   });
 
   const oidcIssuer = new DevOidcIssuer({
@@ -123,6 +138,7 @@ export async function createKinetikId({
     adminSessions,
     gateway,
     drive,
+    control,
     oidcIssuer,
     oidcClient,
     oidcConfig: Object.freeze({ issuer, clientId, clientSecret, redirectUri }),

@@ -28,3 +28,8 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+      - name: Typecheck and build Control admin console
+        working-directory: kvault/admin-ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build

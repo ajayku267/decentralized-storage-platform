@@ -13,8 +13,10 @@ export class StorageGateway {
   #usageStore;
   #audit;
   #quotaBytes;
+  #quotaFor;
   #queues = new Map();
-  constructor({ sessions, store, usageStore = null, audit, quotaBytes = 64 * 1024 * 1024 }) {
+  #reconcileQueue = Promise.resolve();
+  constructor({ sessions, store, usageStore = null, audit, quotaBytes = 64 * 1024 * 1024, quotaFor = null }) {
     if (!sessions || typeof sessions.verifyContext !== 'function') {
       throw new TypeError('Session verifier required');
     }
@@ -31,10 +33,22 @@ export class StorageGateway {
     this.#store = store;
     this.#usageStore = usageStore;
     this.#audit = audit;
+    if (quotaFor !== null && typeof quotaFor !== 'function') throw new TypeError('Invalid quota provider');
     this.#quotaBytes = quotaBytes;
+    this.#quotaFor = quotaFor;
   }
 
   get quotaBytes() { return this.#quotaBytes; }
+
+  // Per-account quota provider (control-plane managed) clamped to the system
+  // ceiling. Generic object routes and Drive routes share this enforcement.
+  async #effectiveQuota(accountId) {
+    const requested = this.#quotaFor ? await this.#quotaFor(accountId) : this.#quotaBytes;
+    if (!Number.isSafeInteger(requested) || requested < 256 || requested > 1024 * 1024 * 1024) {
+      throw new Error('Invalid effective quota');
+    }
+    return Math.min(requested, this.#quotaBytes);
+  }
 
   async #context(ctx) {
     if (!ctx || ctx.realm !== 'user') {
@@ -97,7 +111,7 @@ export class StorageGateway {
         const previous = mode === 'replace'
           ? (objects.find(o => o.objectId === objectId)?.bytes ?? 0)
           : 0;
-        if (used - previous + value.length > this.#quotaBytes) throw new IdentityQuotaError();
+        if (used - previous + value.length > await this.#effectiveQuota(owner.accountId)) throw new IdentityQuotaError();
         const result = mode === 'replace'
           ? await this.#store.replace(owner.accountId, objectId, value)
           : await this.#store.put(owner.accountId, objectId, value);
@@ -167,7 +181,53 @@ export class StorageGateway {
     const owner = await this.#context(ctx);
     await this.#safeReconcile(owner.accountId);
     const { bytes, objects } = await this.#measure(owner.accountId);
-    return { bytes, quotaBytes: this.#quotaBytes, objects: objects.length };
+    return { bytes, quotaBytes: await this.#effectiveQuota(owner.accountId), objects: objects.length };
+  }
+
+  // Control-plane-only inspection: never accepts or returns ciphertext, and is
+  // only reachable after an authorized administrator operation. Authoritative
+  // bytes always come from published .kv files via the local store listing.
+  async inspectAccount(accountId) {
+    validateId(accountId);
+    const cleanedTemps = typeof this.#store.cleanupStaleTemps === 'function'
+      ? await this.#store.cleanupStaleTemps(accountId)
+      : 0;
+    const { bytes, objects } = await this.#measure(accountId);
+    await this.#safeReconcile(accountId);
+    return { bytes, objects, cleanedTemps, quotaBytes: await this.#effectiveQuota(accountId) };
+  }
+
+  // Local crash/accounting recovery across all account namespaces. Rebuilds the
+  // optional usage cache from authoritative listings and removes stale temp
+  // files left behind by interrupted writes. Serialized to avoid racing itself.
+  reconcileUsage() {
+    const next = this.#reconcileQueue.then(async () => {
+      const root = this.#store.root ?? null;
+      const dirs = root && typeof this.#store.listAccountIds === 'function'
+        ? await this.#store.listAccountIds()
+        : [];
+      const known = new Set(dirs);
+      if (this.#usageStore) {
+        const cached = await this.#usageStore.read(state => Object.keys(state.usage ?? {}));
+        for (const accountId of cached) known.add(accountId);
+      }
+      let accounts = 0, objects = 0, bytes = 0, cleanedTemps = 0, repairedEntries = 0;
+      for (const accountId of known) {
+        if (!/^[a-f0-9]{32}$/.test(accountId)) continue;
+        const inspected = await this.inspectAccount(accountId);
+        accounts++;
+        objects += inspected.objects.length;
+        bytes += inspected.bytes;
+        cleanedTemps += inspected.cleanedTemps;
+        if (this.#usageStore) {
+          const cached = await this.#usageStore.read(state => state.usage?.[accountId] ?? 0);
+          if (cached !== inspected.bytes) repairedEntries++;
+        }
+      }
+      return { accounts, objects, bytes, cleanedTemps, repairedEntries };
+    });
+    this.#reconcileQueue = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   async authenticate(token) {

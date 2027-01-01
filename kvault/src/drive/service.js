@@ -40,6 +40,8 @@ export class DriveService {
     this.#defaultQuotaBytes = defaultQuotaBytes;
   }
 
+  get defaultQuotaBytes() { return this.#defaultQuotaBytes; }
+
   // Every public operation derives the account from a live, verified user session.
   async #account(ctx) {
     if (!ctx || ctx.realm !== 'user') throw Errors.forbidden('Drive requires a verified user session');
@@ -276,11 +278,104 @@ export class DriveService {
     });
   }
 
+  // Control-plane inspection (admin-only, no user session, no ciphertext).
+  // Reports opaque object IDs and counts only: never names, plaintext or keys.
+  async inspectAccount(accountId) {
+    validateId(accountId);
+    const inspected = await this.#gateway.inspectAccount(accountId);
+    const manifestId = manifestObjectId(accountId);
+    const published = new Set(inspected.objects.map(object => object.objectId));
+    const meta = await this.#store.read(state => ({
+      manifestVersion: state.versions?.[accountId] ?? 0,
+      keySlots: (state.keySlots?.[accountId] ?? []).filter(slot => published.has(slot.objectId)).length,
+      entries: Object.entries(state.objects?.[accountId] ?? {}),
+    }));
+    const kinds = { file_version: 0, key_slot: 0, manifest: 0, unmanaged: 0 };
+    for (const [objectId, entry] of meta.entries) {
+      if (!published.has(objectId)) continue;
+      if (entry?.kind in kinds) kinds[entry.kind]++;
+      else kinds.unmanaged++;
+    }
+    for (const objectId of published) {
+      if (meta.entries.some(([id]) => id === objectId)) continue;
+      kinds[objectId === manifestId ? 'manifest' : 'unmanaged']++;
+    }
+    const quotaBytes = await this.#quotaFor(accountId);
+    return {
+      accountId,
+      quotaBytes,
+      usageBytes: inspected.bytes,
+      objectCount: inspected.objects.length,
+      objectKinds: kinds,
+      manifestVersion: meta.manifestVersion,
+      manifestPresent: published.has(manifestId),
+      keySlotCount: meta.keySlots,
+    };
+  }
+
+  // Local crash recovery for Drive control metadata: published .kv files are
+  // authoritative. Repairs ledger entries lost or orphaned by an interrupted
+  // write after the atomic object file was committed (or rolled back).
+  async reconcileMetadata(accountIds = []) {
+    let accounts = 0;
+    let repairedEntries = 0;
+    for (const accountId of new Set(accountIds)) {
+      validateId(accountId);
+      await this.#serialize(accountId, async () => {
+        const inspected = await this.#gateway.inspectAccount(accountId);
+        const published = new Set(inspected.objects.map(object => object.objectId));
+        const manifestId = manifestObjectId(accountId);
+        const now = this.#now();
+        const repairs = await this.#store.update(state => {
+          let repairs = 0;
+          const objects = state.objects?.[accountId] ?? {};
+          for (const objectId of Object.keys(objects)) {
+            if (!published.has(objectId)) { delete objects[objectId]; repairs++; }
+          }
+          for (const objectId of published) {
+            if (!objects[objectId]) {
+              objects[objectId] = { kind: objectId === manifestId ? 'manifest' : 'unmanaged', createdAt: now };
+              repairs++;
+            }
+          }
+          if (published.has(manifestId) && (state.versions?.[accountId] ?? 0) === 0) {
+            state.versions ??= {};
+            state.versions[accountId] = 1;
+            repairs++;
+          } else if (!published.has(manifestId) && (state.versions?.[accountId] ?? 0) > 0) {
+            state.versions[accountId] = 0;
+            repairs++;
+          }
+          if (state.keySlots?.[accountId]) {
+            const before = state.keySlots[accountId].length;
+            state.keySlots[accountId] = state.keySlots[accountId].filter(slot => published.has(slot.objectId));
+            repairs += before - state.keySlots[accountId].length;
+          }
+          if (repairs > 0) {
+            state.objects ??= {};
+            state.objects[accountId] = objects;
+          }
+          return repairs;
+        });
+        if (repairs > 0) {
+          await this.#audit.append({
+            actorRealm: 'system', actorId: null, action: 'drive.metadata_reconciled',
+            targetType: 'account', targetId: accountId, detail: { repairs },
+          });
+        }
+        accounts++;
+        repairedEntries += repairs;
+      });
+    }
+    return { accounts, repairedEntries };
+  }
+
   // Operational metadata only: an administrator may adjust a tenant's byte
   // ceiling but can never read, decrypt or issue sessions for user objects.
   async setQuota(accountId, quotaBytes, actor) {
     validateId(accountId);
-    if (!Number.isSafeInteger(quotaBytes) || quotaBytes < MIN_QUOTA_BYTES || quotaBytes > MAX_QUOTA_BYTES) {
+    const ceiling = Math.min(MAX_QUOTA_BYTES, this.#gateway.quotaBytes);
+    if (!Number.isSafeInteger(quotaBytes) || quotaBytes < MIN_QUOTA_BYTES || quotaBytes > ceiling) {
       throw Errors.invalidInput('Invalid quota bytes');
     }
     await this.#store.update(state => {

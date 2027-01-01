@@ -57,7 +57,7 @@ The compiled `dist/` can be passed as `dashboardDir` to `createKinetikIdServer(i
 
 ## Tests
 
-57 automated tests pass in `kvault` (`npm test`), including 14 new tests across:
+65 automated tests pass in `kvault` (`npm test`), including 8 Phase 4 control-plane tests in `test/control-plane.test.js` (see [KVAULT_CONTROL.md](KVAULT_CONTROL.md)) and these Drive test files:
 
 - `test/gateway-session.test.js` — forged/revoked/expired/device-revoked/admin contexts, quota drift reconciliation, failed and concurrent writes.
 - `test/drive.test.js` — WebCrypto↔Node envelope interop, master/recovery/passphrase key wrapping, encrypted manifest operations, versions, favorites, trash cascade/restore/purge, DriveService ownership and CAS.
@@ -69,7 +69,7 @@ The compiled dashboard was also exercised end-to-end in a real browser against a
 ## Limitations and production gates
 
 1. **Development-only composition:** `createKinetikId` refuses non-development environments, uses a local development email outbox, loopback HTTP without TLS/`Secure` cookies, in-memory sessions and local filesystem objects.
-2. **Key custody and recovery UX:** the master key is cached in tab-scoped `sessionStorage` for convenience; production requires OS-protected device key storage, audited enrollment/rotation/revocation, multi-device key distribution, and a reviewed recovery ceremony. Recovery keys and passphrases are client-side only; losing both is unrecoverable by design.
+2. **Key custody and recovery UX (tab `sessionStorage` review):** for development convenience the raw 32-byte master key is cached in tab-scoped `sessionStorage` so page reloads auto-unlock without re-entering a passphrase/recovery key. This is **not production-safe**: any script executing in the same origin (XSS, compromised dependency, injected extension content script) can read the key with `sessionStorage.getItem`, copy it out, and decrypt any object the user can access; `sessionStorage` is not HttpOnly, not device-bound, and readable for the entire lifetime of the tab even after the user session expires or is revoked client-side. A secure production replacement must keep the master key **non-extractable** and outside web-readable storage: wrap/generate it via an OS-protected credential store (platform authenticator/WebAuthn PRF or native keychain-backed enclave), hold only a non-extractable `CryptoKey` handle in memory/IndexedDB bound to origin + device attestation, require explicit re-unlock after reload or idle timeout, and clear the handle on lock/logout, session revocation and tab close. Device enrollment/rotation/revocation and the recovery ceremony must be audited; recovery keys and passphrases remain client-side only, so losing both is unrecoverable by design. See [KVAULT_CONTROL.md](KVAULT_CONTROL.md) for the control-plane risk review.
 3. **Object size and streaming:** envelopes are buffered up to 8 MiB plaintext; no chunked/resumable uploads, deduplication, object-storage adapter, backups or disaster recovery.
 4. **Quota durability:** authoritative byte listing self-heals the local ledger, but production needs distributed atomic quota accounting across concurrent API instances and storage backends.
 5. **Browser hardening:** production CSP, key storage, XSS supply-chain review, independent cryptography/security audit and penetration testing are required before beta.

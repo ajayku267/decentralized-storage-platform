@@ -12,6 +12,19 @@ export class LocalObjectStore {
     if (typeof root !== 'string' || !root.trim()) throw new TypeError('Storage root required');
     this.#root = resolve(root);
   }
+  get root() { return this.#root; }
+  // Operational account namespaces present on disk (32-hex directory names only).
+  async listAccountIds() {
+    let entries;
+    try {
+      entries = await readdir(this.#root, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+    return entries.filter(entry => entry.isDirectory() && /^[a-f0-9]{32}$/.test(entry.name))
+      .map(entry => entry.name).sort();
+  }
   #paths(accountId, objectId) {
     const dir = join(this.#root, validateId(accountId));
     return { dir, file: join(dir, validateId(objectId) + '.kv') };
@@ -121,5 +134,37 @@ export class LocalObjectStore {
       if (error.code === 'ENOENT') return false;
       throw error;
     }
+  }
+  // Local crash recovery: remove abandoned write temp files from a crashed
+  // put()/replace(). Only temp files older than maxAgeMs are touched so an
+  // in-flight write in this process can never be deleted. Published objects
+  // and accounting are never affected.
+  async cleanupStaleTemps(accountId, maxAgeMs = 5 * 60 * 1000) {
+    const dir = join(this.#root, validateId(accountId));
+    if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 0) throw new RangeError('Invalid temp age');
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return 0;
+      throw error;
+    }
+    const cutoff = Date.now() - maxAgeMs;
+    let removed = 0;
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^\.[a-f0-9]{32}\.tmp$/.test(entry.name)) continue;
+      const file = join(dir, entry.name);
+      const info = await open(file, 'r').then(async handle => {
+        try { return await handle.stat(); } finally { await handle.close(); }
+      }).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+      if (!info || info.mtimeMs > cutoff) continue;
+      try {
+        await unlink(file);
+        removed++;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+    return removed;
   }
 }

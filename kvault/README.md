@@ -48,3 +48,9 @@ See [docs/KINETIK_ID.md](../docs/KINETIK_ID.md) for the architecture, routes, th
 `src/drive/` adds user-controlled key slots (recovery key / passphrase KEK wrapping), encrypted manifests, folders, versioned file uploads/downloads, favorites, trash/restore and authoritative quota enforcement. `StorageGateway` re-verifies the live user session on every operation and reconciles usage from `LocalObjectStore.list()`. `drive-ui/` is a React TypeScript Vite dashboard with WebCrypto AES-GCM envelope interoperability, grid/list views, upload progress, version history and key setup/recovery (`cd drive-ui && npm ci && npm run build`).
 
 See [docs/KVAULT_DRIVE.md](../docs/KVAULT_DRIVE.md) for architecture, routes, limitations and production gates.
+
+## KINETIK CONTROL (development only)
+
+`src/kinetik-id/control.js` provides a permission-scoped administrative control plane over real operational metadata (accounts, administrators, devices, sessions, authoritative storage analytics, service health and searchable hash-chained audit events) with local crash/accounting reconciliation. `admin-ui/` is a separate dark Obsidian React TypeScript console served at `/control` with mandatory administrator MFA, deny-by-default role-gated navigation, separate CSRF-protected cookie sessions and typed-phrase confirmations for destructive operations. Administrators never receive user plaintext, master/recovery keys, key slots, passwords or tokens.
+
+See [docs/KVAULT_CONTROL.md](../docs/KVAULT_CONTROL.md) for architecture, routes, the tab-`sessionStorage` key-custody risk review, tests and production gates. `npm test` runs 65 regression tests; `cd admin-ui && npm ci && npm run build` typechecks and builds the console.
