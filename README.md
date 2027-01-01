@@ -1,5 +1,7 @@
 # Decentralized Storage Application
 
+> **Development status:** The original Web3 application below is a legacy demo/prototype. Do not deploy it or use it with private files, customer credentials, real funds, or production accounts. The new isolated K·VAULT foundation is under [kvault/](kvault/README.md); its current gates and roadmap are in [docs/KVAULT_FOUNDATION.md](docs/KVAULT_FOUNDATION.md).
+
 A modern, secure, and efficient decentralized storage solution built with Ethereum, IPFS, and React Native.
 
 ## Features

@@ -1,0 +1,35 @@
+name: KVAULT Core Tests
+
+on:
+  push:
+    branches: [main, 'feature/kvault-*']
+    paths: ['kvault/**', '.github/workflows/kvault-core.yml']
+  pull_request:
+    branches: [main]
+    paths: ['kvault/**', '.github/workflows/kvault-core.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+      - name: Test dependency-free storage core
+        working-directory: kvault
+        run: npm test
+      - name: Typecheck and build Drive dashboard
+        working-directory: kvault/drive-ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Typecheck and build Control admin console
+        working-directory: kvault/admin-ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
